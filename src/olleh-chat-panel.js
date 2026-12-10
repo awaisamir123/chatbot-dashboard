@@ -111,7 +111,6 @@ function initChatPanel() {
   var connected = false;
   var connecting = false;
   var connectingStarted = false;
-  var welcomed = false;
   var agentJoined = false;
   var agentTyping = false;
   var status = 'disconnected'; // disconnected | connecting | connected
@@ -650,23 +649,16 @@ function initChatPanel() {
     return false;
   }
 
-  /** Agent participant in room — wait for welcome text before flushing queue (ChatPreview). */
+  /**
+   * Agent participant in room — the readiness signal. The agent no longer
+   * speaks first (user-first migration), so readiness means the participant
+   * is present and can receive lk.chat, not that it has sent a welcome.
+   */
   function onAgentJoined(identity) {
     if (agentJoined) return;
     console.log('[OllehChatPanel] Agent joined:', identity || '(unknown)');
     agentJoined = true;
     agentTyping = false;
-    updateChrome();
-  }
-
-  /** Unlock input and flush queued sends after first agent message (welcome). */
-  function handleWelcomed() {
-    if (welcomed) return;
-    console.log(
-      '[OllehChatPanel] Agent ready (welcome received), queue:',
-      pendingQueue.length
-    );
-    welcomed = true;
     connectingStarted = false;
     clearAgentTimeout();
     clearAgentWaitTimeout();
@@ -931,12 +923,13 @@ function initChatPanel() {
     var text = String(els.input.value || '').trim();
     if (!text) return;
 
-    // Queuing while session loads, registering, or waiting for welcome
+    // Queuing while session loads, registering, connecting, or the agent
+    // participant has not joined the room yet (bootstrap — usually <2s)
     if (
       agentSessionPrefetching ||
       authInFlight ||
       connecting ||
-      (connected && !welcomed)
+      (connected && !agentJoined)
     ) {
       pendingQueue.push(text);
       els.input.value = '';
@@ -950,7 +943,7 @@ function initChatPanel() {
 
     els.input.value = '';
 
-    if (!connected || !welcomed) {
+    if (!connected || !agentJoined) {
       pendingQueue.push(text);
       connectingStarted = true;
       updateChrome();
@@ -1123,9 +1116,11 @@ function initChatPanel() {
     clearAgentWaitTimeout();
     clearAgentTimeout();
 
-    // Short wait: surface error, clear overlay so user can End Chat / retry
+    // Short wait: surface error, clear overlay so user can End Chat / retry.
+    // Keyed on agentJoin — the agent joining the room is the bootstrap
+    // success criterion; it is not expected to send the first message.
     agentWaitTimeoutId = setTimeout(function () {
-      if (welcomed) return;
+      if (agentJoined) return;
       console.warn('[OllehChatPanel] Agent not ready within', AGENT_WAIT_MS, 'ms');
       connectingStarted = false;
       addMessage(
@@ -1137,7 +1132,7 @@ function initChatPanel() {
 
     // Full timeout: tear down session
     agentTimeoutId = setTimeout(function () {
-      if (!welcomed) {
+      if (!agentJoined) {
         console.warn('[OllehChatPanel] Agent did not respond within timeout');
         addMessage(
           'system',
@@ -1160,13 +1155,12 @@ function initChatPanel() {
     }
     agentTyping = false;
     if (!agentJoined) onAgentJoined('(via message)');
-    if (!welcomed) handleWelcomed();
     addMessage('agent', text);
     updateChrome();
   }
 
   function flushPending() {
-    if (!lkRoom || !welcomed) return;
+    if (!lkRoom || !agentJoined) return;
     var queue = pendingQueue.slice();
     pendingQueue = [];
     var i = 0;
@@ -1227,7 +1221,6 @@ function initChatPanel() {
 
     messages = [];
     pendingQueue = [];
-    welcomed = false;
     agentJoined = false;
     agentTyping = false;
     connectingStarted = false;
@@ -1328,8 +1321,7 @@ function initChatPanel() {
         '</div>';
     }
 
-    var showTyping =
-      agentJoined && agentTyping && !(connectingStarted && (!connected || !welcomed));
+    var showTyping = agentJoined && agentTyping;
     if (showTyping) {
       html +=
         '<div class="olleh-cp-row olleh-cp-row--agent">' +
@@ -1343,13 +1335,9 @@ function initChatPanel() {
 
   function updateChrome() {
     var showOverlay =
-      connectingStarted && (!connected || !welcomed || authInFlight);
+      connectingStarted && (!connected || authInFlight);
     els.overlay.classList.toggle('is-visible', showOverlay);
-    if (!connected || authInFlight || status === 'connecting') {
-      els.overlayText.textContent = 'Connecting to assistant...';
-    } else {
-      els.overlayText.textContent = 'Waiting for assistant...';
-    }
+    els.overlayText.textContent = 'Connecting to assistant...';
 
     var label = 'Disconnected';
     var dotClass = 'olleh-cp-dot';
@@ -1357,13 +1345,10 @@ function initChatPanel() {
     if (!connected) {
       label = 'Disconnected';
       dotClass = 'olleh-cp-dot';
-    } else if (welcomed) {
+    } else if (agentJoined) {
       label = 'Online';
       dotClass = 'olleh-cp-dot olleh-cp-dot--online';
       statusOnline = true;
-    } else if (agentJoined) {
-      label = 'Connecting...';
-      dotClass = 'olleh-cp-dot olleh-cp-dot--connecting';
     } else {
       label = 'Connecting...';
       dotClass = 'olleh-cp-dot olleh-cp-dot--connecting';
@@ -1379,8 +1364,7 @@ function initChatPanel() {
 
     var inputDisabled =
       authInFlight ||
-      status === 'connecting' ||
-      (connected && !welcomed);
+      status === 'connecting';
     els.input.disabled = inputDisabled;
     els.sendBtn.disabled = inputDisabled;
 
